@@ -1360,23 +1360,43 @@ async function abrirUltimaDeOt(filas){
     renderFotosList([]);
     b.hidden = false;
     b.innerHTML = `<div><b>📋 Datos del informe más reciente de la OT ${escH(ot)}</b> (${escH(fmtDate(fechaVieja))} · ${escH(filas[0].cliente || 'Sin cliente')}). Actualiza lo que haya cambiado y pulsa Guardar: se crea un informe <b>NUEVO</b> de hoy y el anterior queda intacto (lo ves en Registros).</div>` +
-      otras.map(r => `<div class="ot-v"><span class="t">También existe la del ${escH(fmtDate(r.fecha))} · ${escH(r.cliente || 'Sin cliente')}</span><button type="button" onclick="abrirVersionDeOt('${escH(r.id)}')">Abrir esa</button></div>`).join('') +
-      `<div class="ot-v"><span class="t">¿Quieres corregir el informe del ${escH(fmtDate(fechaVieja))} en vez de crear uno nuevo?</span><button type="button" onclick="abrirVersionDeOt('${escH(idViejo)}')">Abrir ese para editarlo</button></div>`;
+      otras.map(r => `<div class="ot-v"><span class="t">También existe la del ${escH(fmtDate(r.fecha))} · ${escH(r.cliente || 'Sin cliente')}</span><button type="button" onclick="abrirVersionDeOt('${escH(r.id)}')">Abrir esa</button> <button type="button" onclick="abrirVersionDeOt('${escH(r.id)}', true)">Editar con las fotos actuales</button></div>`).join('') +
+      `<div class="ot-v"><span class="t">¿Quieres corregir el informe del ${escH(fmtDate(fechaVieja))} en vez de crear uno nuevo?</span><button type="button" onclick="abrirVersionDeOt('${escH(idViejo)}')">Abrir ese para editarlo</button> <button type="button" onclick="abrirVersionDeOt('${escH(idViejo)}', true)">Editarlo con las fotos actuales</button></div>`;
     showToast('OT ' + ot + ': datos del informe del ' + fmtDate(fechaVieja) + ' cargados como base');
     ofrecerFotosDeVersiones();
     return;
   }
   b.hidden = false;
   b.innerHTML = `<div><b>📂 Se abrió la última versión de la OT ${escH(ot)}</b> (${escH(fmtDate(filas[0].fecha))} · ${escH(filas[0].cliente || 'Sin cliente')}). Sigue editándola y pulsa Guardar para actualizarla.</div>` +
-    otras.map(r => `<div class="ot-v"><span class="t">También existe la del ${escH(fmtDate(r.fecha))} · ${escH(r.cliente || 'Sin cliente')}</span><button type="button" onclick="abrirVersionDeOt('${escH(r.id)}')">Abrir esa</button></div>`).join('') +
+    otras.map(r => `<div class="ot-v"><span class="t">También existe la del ${escH(fmtDate(r.fecha))} · ${escH(r.cliente || 'Sin cliente')}</span><button type="button" onclick="abrirVersionDeOt('${escH(r.id)}')">Abrir esa</button> <button type="button" onclick="abrirVersionDeOt('${escH(r.id)}', true)">Editar con las fotos actuales</button></div>`).join('') +
     `<div class="ot-v"><span class="t">¿Es otro trabajo con el mismo número?</span><button type="button" onclick="nuevaConMismoNumero('${escH(filas[0].id)}')">Crear una OT nueva con este número</button></div>`;
   showToast('OT ' + ot + ': se abrió la última versión guardada');
 }
-async function abrirVersionDeOt(id){
+async function abrirVersionDeOt(id, conFotosActuales){
   const b = document.getElementById('otAviso'), previo = b.innerHTML;
-  await editRecord(id);
+  await editRecord(id, { sinOferta: !!conFotosActuales });
   if(window.editingId !== id) return;
   b.hidden = false; b.innerHTML = '<div><b>📂 Abierta otra versión de esta OT.</b> Sigue editándola y pulsa Guardar para actualizarla.</div>';
+  if(conFotosActuales) await traerFotosActuales();
+}
+// Deja en los casilleros del informe abierto las fotos MÁS ACTUALES de la OT (las de su versión más reciente con fotos).
+// Lo que había en esos casilleros no se borra: pasa a fotos adicionales («Quitada de …») y no va al informe.
+async function traerFotosActuales(){
+  const ot = document.getElementById('f_ot').value.trim(), miId = window.editingId;
+  if(!ot || !miId) return;
+  const { data, error } = await api('/ingresos?ot=' + encodeURIComponent(ot));
+  if(error || !data){ showToast('No se pudieron consultar las fotos de esta OT', 'error'); return; }
+  const miFecha = fechaOtForm();
+  const otras = data.filter(r => r.id !== miId).sort((a, b) => String(b.fecha || '').localeCompare(String(a.fecha || '')));
+  const conFotos = [];
+  await Promise.all(otras.map(async r => { const x = await api('/fotos?ingreso_id=' + encodeURIComponent(r.id)); if(Array.isArray(x.data) && x.data.some(f => f.orden >= 1 && f.orden <= getFotoSlots().length)) conFotos.push({ r, fotos: x.data }); }));
+  conFotos.sort((a, b) => String(b.r.fecha || '').localeCompare(String(a.r.fecha || '')));
+  if(!conFotos.length){ showToast('Este informe ya tiene las fotos más actuales de la OT'); return; }
+  if(String(conFotos[0].r.fecha || '') < miFecha){ showToast('Este informe es el más reciente de la OT: sus fotos ya son las actuales'); return; }
+  _fotosVersiones = [conFotos[0]];
+  document.getElementById('verFotSoloAnio').checked = true;
+  showToast('Trayendo las fotos actuales de la OT (' + fmtDate(conFotos[0].r.fecha) + ')…');
+  await copiarFotosDeVersion(0, { reemplazar: true });
 }
 // Para cuando el mismo número se usa de nuevo (otro semestre/año): parte una OT nueva y trae solo los datos del equipo.
 async function nuevaConMismoNumero(idBase){
@@ -2231,10 +2251,10 @@ async function printRecord(id){
   abrirOpcionesImpresion(_recImprimir);
 }
 // Cambia cada vez que se publica una versión nueva: sirve para comprobar que el tablet/navegador ya la está usando
-const APP_VERSION = '2026-11-27 · informe directo a la carpeta';
+const APP_VERSION = '2026-12-02 · imprimir sin fotos adicionales';
 function abrirOpcionesImpresion(rec){
   document.getElementById('poVersion').textContent = 'Versión de la app: ' + APP_VERSION;
-  const nFotos = (rec.fotos || []).length;
+  const nFotos = pcFotosParaInforme(rec.fotos).length;   // solo las de casilleros: las adicionales no se imprimen
   document.getElementById('poTitulo').textContent = `Imprimir OT ${rec.ot || ''}`;
   document.getElementById('poSub').textContent = rec.cliente || '';
   document.getElementById('poDatos').checked = true;
@@ -2272,7 +2292,7 @@ async function imprimirOT(rec, op){
   if(op.informe) html += pageInforme(rec);
   if(op.electrica && rec.aplicaElectrica) html += pageElectrica(rec);
   if(op.fotos){
-    const fotos = (rec.fotos || []).slice().sort((a,b) => (a.orden||0)-(b.orden||0));
+    const fotos = pcFotosParaInforme(rec.fotos);
     const fotosHtml = fotos.length ? fotos.map(f => {
       const url = workerUrl(f.storage_path);
       return `<div class="doc-photo"><img src="${url}" style="max-width:100%;max-height:300px;border:1px solid #999;"><br>${f.etiqueta||''}</div>`;
@@ -2675,16 +2695,14 @@ function pcCortes(pg, H){
   }
   return out;
 }
-// Fotos que van en el informe: las que tienen descripción asociada = las de un casillero (orden 1 a 12) y las adicionales con un
-// nombre propio. Quedan fuera las sueltas (IMG_8290, "Sin etiqueta"), las "Quitada de «…»" y las "(anterior)".
+// Fotos que van en el informe: SOLO las de los casilleros (orden 1 a 12). Las fotos adicionales no van, tengan nombre o no
+// (pedido del usuario). Tampoco las "Quitada de «…»" ni las "(anterior)".
 function pcFotosParaInforme(fotos){
   const nSlots = getFotoSlots().length;
-  const sinNombre = (s) => { const e = String(s || '').trim(); return !e || /^(img|dsc[nf]?|pxl|mvimg|wp|vid|image|imagen|photo|foto|pic|pict|sam|cam|signal|telegram)[\s_\-]*[\d(]/i.test(e) || /^[\d\s_\-.()]*$/.test(e) || /^sin etiqueta$/i.test(e); };
   return (fotos || []).filter(f => {
     if(!f || !f.storage_path) return false;
     if(/^Quitada de /i.test(f.etiqueta || '') || /\(anterior\)\s*$/i.test(f.etiqueta || '')) return false;
-    if(f.orden >= 1 && f.orden <= nSlots) return true;
-    return !sinNombre(f.etiqueta);
+    return f.orden >= 1 && f.orden <= nSlots;
   }).slice().sort((a, b) => (a.orden || 0) - (b.orden || 0));
 }
 // Hoja "ANEXO — FOTOGRAFIAS": dos fotos por fila, cada una con su descripción debajo
@@ -3063,7 +3081,7 @@ async function limpiarFotosViejas(){
   await refreshFotos(id);
   showToast(ok === quitar.length ? `${ok} foto(s) quitadas del informe` : `${ok} de ${quitar.length} fotos quitadas; revisa tu conexión`, ok === quitar.length ? undefined : 'error');
 }
-async function copiarFotosDeVersion(i){
+async function copiarFotosDeVersion(i, opc){
   const origen = _fotosVersiones[i]; if(!origen) return;
   if(_copiandoFotos) return;               // ya hay una copia en marcha: un segundo toque no la repite
   _copiandoFotos = true;
@@ -3090,7 +3108,8 @@ async function copiarFotosDeVersion(i){
     const clavesDestino = new Set(currentFotos.map(claveFotoRepetida).filter(Boolean));
     fuente = fuente.filter(f => { const k = claveFotoRepetida(f); if(yaCopiadas.has(f.storage_path) || (k && clavesDestino.has(k))){ yaEstaban++; return false; } return true; });
     // Solo se traen las que caen en un casillero; las adicionales (sin casillero) NO se suben al informe
-    const planTodo = planFotosACopiar(fuente, currentFotos);
+    const reemplazar = !!(opc && opc.reemplazar);
+    const planTodo = planFotosACopiar(fuente, reemplazar ? [] : currentFotos);   // reemplazar: las nuevas se reparten sin importar lo que hay
     const plan = planTodo.filter(x => x.slot >= 0), adicionalesNoTraidas = planTodo.length - plan.length;
     if(!plan.length){
       document.getElementById('verFotOv').hidden = true;
@@ -3098,6 +3117,15 @@ async function copiarFotosDeVersion(i){
       return;
     }
     const slots = getFotoSlots();
+    let reemplazadas = 0;
+    if(reemplazar){
+      // lo que ocupa hoy esos casilleros pasa a adicionales (no se borra)
+      for(const it of plan){
+        const viejo = currentFotos.find(f => f.orden === it.slot + 1 || f.etiqueta === slots[it.slot].label);
+        if(viejo){ await pasarAAdicional(viejo, `Quitada de «${slots[it.slot].label}»`); reemplazadas++; }
+      }
+      if(reemplazadas){ const { data: ya } = await api('/fotos?ingreso_id=' + encodeURIComponent(id)); currentFotos = ya || []; }
+    }
     let siguiente = Math.max(slots.length + 1, ...currentFotos.map(f => (f.orden || 0) + 1));
     const ot = document.getElementById('f_ot').value.trim();
     const carpeta = carpetaIngreso(id);
@@ -3125,7 +3153,7 @@ async function copiarFotosDeVersion(i){
     await refreshFotos(id);
     const enCasillero = plan.length, porDesc = plan.filter(x => x.como === 'descripcion').length;
     document.getElementById('verFotOv').hidden = true;
-    showToast(`${ok} foto(s) traídas a su casillero: ${enCasillero}${porDesc ? ' (' + porDesc + ' ubicadas por su descripción)' : ''}` + (adicionalesNoTraidas ? `. ${adicionalesNoTraidas} adicionales no se traen` : '') + (yaEstaban ? `. ${yaEstaban} ya estaban` : '') + (omitidasAnio ? `. ${omitidasAnio} omitidas por ser de años anteriores` : '') + (fallos.length ? `. ${fallos.length} fallaron` : ''), fallos.length ? 'error' : undefined);
+    showToast(`${ok} foto(s) traídas a su casillero: ${enCasillero}${reemplazadas ? ' (' + reemplazadas + ' que había pasaron a adicionales)' : ''}${porDesc ? ' (' + porDesc + ' ubicadas por su descripción)' : ''}` + (adicionalesNoTraidas ? `. ${adicionalesNoTraidas} adicionales no se traen` : '') + (yaEstaban ? `. ${yaEstaban} ya estaban` : '') + (omitidasAnio ? `. ${omitidasAnio} omitidas por ser de años anteriores` : '') + (fallos.length ? `. ${fallos.length} fallaron` : ''), fallos.length ? 'error' : undefined);
     document.getElementById('sec-fotos').scrollIntoView({ block: 'start' });
   }catch(e){
     console.error(e);
